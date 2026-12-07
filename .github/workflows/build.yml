@@ -1,0 +1,419 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create project files
+        run: |
+          mkdir -p .
+          cat > settings.gradle.kts <<'EOF_FILE'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "Calculator"
+          include(":app")
+          EOF_FILE
+          mkdir -p .
+          cat > build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_FILE
+          mkdir -p .
+          cat > gradle.properties <<'EOF_FILE'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF_FILE
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.calculator"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.calculator"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              buildFeatures { compose = true }
+              composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+          }
+
+          dependencies {
+              val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
+              implementation(composeBom)
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.activity:activity-compose:1.9.0")
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.compose.material3:material3")
+          }
+          EOF_FILE
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
+                  android:label="Calculator"
+                  android:theme="@style/Theme.Calculator">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/calculator
+          cat > app/src/main/java/com/example/calculator/MainActivity.kt <<'EOF_FILE'
+          package com.example.calculator
+
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.SolidColor
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.style.TextAlign
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import java.math.BigDecimal
+          import java.math.MathContext
+
+          private val BgColor = Color(0xFF0B0D12)
+          private val NumberColor = Color(0xFF1B1F27)
+          private val FunctionColor = Color(0xFF2C323D)
+          private val Teal = Color(0xFF5EEAD4)
+          private val Indigo = Color(0xFF6366F1)
+          private val Muted = Color(0xFF8B93A3)
+          private val EqualsBrush = Brush.linearGradient(listOf(Color(0xFFF97316), Color(0xFFEF4444)))
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent { MaterialTheme { CalculatorScreen() } }
+              }
+          }
+
+          private fun fmt(v: Double): String {
+              if (v == 0.0) return "0"
+              if (Math.abs(v) >= 1e15 || Math.abs(v) < 1e-9) return String.format("%.6E", v)
+              return BigDecimal(v).round(MathContext(12)).stripTrailingZeros().toPlainString()
+          }
+
+          private fun pretty(s: String): String {
+              if (s == "Error" || s.contains("E")) return s
+              val neg = s.startsWith("-")
+              val body = if (neg) s.drop(1) else s
+              val parts = body.split(".")
+              val intPart = parts[0].reversed().chunked(3).joinToString(",").reversed()
+              val res = if (parts.size > 1) "$intPart.${parts[1]}" else intPart
+              return if (neg) "-$res" else res
+          }
+
+          private fun compute(a: Double, b: Double, o: String): Double? = when (o) {
+              "+" -> a + b
+              "-" -> a - b
+              "×" -> a * b
+              "÷" -> if (b == 0.0) null else a / b
+              else -> b
+          }
+
+          @Composable
+          fun CalculatorScreen() {
+              var display by remember { mutableStateOf("0") }
+              var expr by remember { mutableStateOf("") }
+              var first by remember { mutableStateOf<Double?>(null) }
+              var op by remember { mutableStateOf<String?>(null) }
+              var newInput by remember { mutableStateOf(true) }
+
+              fun backspace() {
+                  if (!newInput && display != "Error") {
+                      val d = display.dropLast(1)
+                      display = if (d.isEmpty() || d == "-") "0" else d
+                  }
+              }
+
+              fun onKey(k: String) {
+                  when {
+                      k.length == 1 && k[0].isDigit() -> {
+                          if (op == null) expr = ""
+                          if (newInput || display == "0" || display == "Error") {
+                              display = k
+                          } else if (display.count { it.isDigit() } < 15) {
+                              display += k
+                          }
+                          newInput = false
+                      }
+                      k == "." -> {
+                          if (newInput || display == "Error") {
+                              display = "0."; newInput = false
+                          } else if (!display.contains(".")) display += "."
+                      }
+                      k == "C" -> {
+                          display = "0"; expr = ""; first = null; op = null; newInput = true
+                      }
+                      k == "±" -> {
+                          if (display != "0" && display != "Error") {
+                              display = if (display.startsWith("-")) display.drop(1) else "-$display"
+                          }
+                      }
+                      k == "%" -> {
+                          val cur = display.toDoubleOrNull() ?: return
+                          display = fmt(cur / 100)
+                          newInput = true
+                      }
+                      k == "=" || k in listOf("+", "-", "×", "÷") -> {
+                          val cur = display.toDoubleOrNull() ?: return
+                          val a = first
+                          val o = op
+                          if (a != null && o != null && !newInput) {
+                              val r = compute(a, cur, o)
+                              if (r == null) {
+                                  display = "Error"; expr = ""; first = null; op = null; newInput = true
+                                  return
+                              }
+                              if (k == "=") expr = "${fmt(a)} $o ${fmt(cur)} ="
+                              display = fmt(r)
+                              first = r
+                          } else if (k != "=") {
+                              first = cur
+                          }
+                          if (k == "=") {
+                              first = null; op = null
+                          } else {
+                              op = k
+                              expr = "${fmt(first ?: cur)} $k"
+                          }
+                          newInput = true
+                      }
+                  }
+              }
+
+              val rows = listOf(
+                  listOf("C", "±", "%", "÷"),
+                  listOf("7", "8", "9", "×"),
+                  listOf("4", "5", "6", "-"),
+                  listOf("1", "2", "3", "+"),
+                  listOf("0", ".", "=")
+              )
+
+              val shown = pretty(display)
+              val mainSize = when {
+                  shown.length > 14 -> 34.sp
+                  shown.length > 11 -> 44.sp
+                  shown.length > 8 -> 56.sp
+                  else -> 72.sp
+              }
+
+              Column(
+                  modifier = Modifier
+                      .fillMaxSize()
+                      .background(BgColor)
+                      .padding(horizontal = 20.dp, vertical = 16.dp)
+              ) {
+                  Column(
+                      modifier = Modifier.weight(1f).fillMaxWidth(),
+                      verticalArrangement = Arrangement.Bottom,
+                      horizontalAlignment = Alignment.End
+                  ) {
+                      Text(
+                          text = "⌫",
+                          fontSize = 26.sp,
+                          color = Muted,
+                          modifier = Modifier
+                              .clip(CircleShape)
+                              .clickable { backspace() }
+                              .padding(horizontal = 14.dp, vertical = 8.dp)
+                      )
+                      Spacer(Modifier.height(8.dp))
+                      Text(
+                          text = expr,
+                          fontSize = 24.sp,
+                          color = Muted,
+                          maxLines = 1,
+                          textAlign = TextAlign.End,
+                          modifier = Modifier.fillMaxWidth().height(32.dp)
+                      )
+                      Text(
+                          text = shown,
+                          fontSize = mainSize,
+                          fontWeight = FontWeight.Light,
+                          color = Color.White,
+                          maxLines = 1,
+                          softWrap = false,
+                          textAlign = TextAlign.End,
+                          modifier = Modifier.fillMaxWidth()
+                      )
+                  }
+
+                  Spacer(Modifier.height(16.dp))
+
+                  Column(
+                      modifier = Modifier.weight(1.7f).fillMaxWidth(),
+                      verticalArrangement = Arrangement.spacedBy(12.dp)
+                  ) {
+                      rows.forEach { row ->
+                          Row(
+                              modifier = Modifier.weight(1f).fillMaxWidth(),
+                              horizontalArrangement = Arrangement.spacedBy(12.dp)
+                          ) {
+                              row.forEach { k ->
+                                  val isOp = k in listOf("+", "-", "×", "÷")
+                                  val active = isOp && op == k && newInput
+                                  val brush: Brush = when {
+                                      k == "=" -> EqualsBrush
+                                      active -> SolidColor(Color.White)
+                                      isOp -> SolidColor(Indigo)
+                                      k == "C" || k == "±" || k == "%" -> SolidColor(FunctionColor)
+                                      else -> SolidColor(NumberColor)
+                                  }
+                                  val fg = when {
+                                      active -> Indigo
+                                      k == "C" || k == "±" || k == "%" -> Teal
+                                      else -> Color.White
+                                  }
+                                  val weight = if (k == "0") 2f else 1f
+                                  CalcButton(
+                                      label = k,
+                                      brush = brush,
+                                      fg = fg,
+                                      modifier = Modifier.weight(weight).fillMaxHeight(),
+                                      onClick = { onKey(k) }
+                                  )
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun CalcButton(
+              label: String,
+              brush: Brush,
+              fg: Color,
+              modifier: Modifier = Modifier,
+              onClick: () -> Unit
+          ) {
+              Box(
+                  modifier = modifier
+                      .clip(RoundedCornerShape(28.dp))
+                      .background(brush)
+                      .clickable(onClick = onClick),
+                  contentAlignment = Alignment.Center
+              ) {
+                  Text(text = label, fontSize = 32.sp, color = fg, fontWeight = FontWeight.Medium)
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/themes.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.Calculator" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:statusBarColor">#0B0D12</item>
+                  <item name="android:navigationBarColor">#0B0D12</item>
+                  <item name="android:windowBackground">#0B0D12</item>
+              </style>
+          </resources>
+          EOF_FILE
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/colors.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_bg">#6366F1</color>
+          </resources>
+          EOF_FILE
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg" />
+              <foreground android:drawable="@drawable/ic_fg" />
+          </adaptive-icon>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_fg.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:pathData="M36,43 L50,43 M43,36 L43,50 M58,43 L72,43 M37,59 L49,71 M49,59 L37,71 M58,62 L72,62 M58,68 L72,68"
+                  android:strokeColor="#FFFFFF"
+                  android:strokeWidth="4"
+                  android:strokeLineCap="round" />
+          </vector>
+          EOF_FILE
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Calculator-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
